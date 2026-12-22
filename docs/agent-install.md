@@ -1,65 +1,65 @@
-# Инструкция для ИИ-агента: установка и настройка `opencode-providers-proxy` у пользователя
+# Runbook for AI agents: installing and configuring `opencode-providers-proxy` for a user
 
-Этот документ — пошаговый runbook для агента (OpenCode, Claude Code, Codex и т.п.), которому пользователь поручил установить плагин. Цель: **безопасно настроить прокси только для нужных провайдеров, не сломав существующие плагины и конфигурацию пользователя**.
+This document is a step-by-step runbook for an AI agent (OpenCode, Claude Code, Codex, etc.) asked by a user to install this plugin. Its goal: **safely route only the requested providers through a proxy without breaking the user's existing plugins or configuration**.
 
-Ссылка на репозиторий: `https://github.com/StannisMod/opencode-providers-proxy`.
-
----
-
-## 0. Жёсткие правила безопасности
-
-1. **Никогда не перезаписывайте весь `opencode.json` и массив `plugins`.** Прочитайте текущий файл целиком, сохраните все существующие ключи и элементы массива (`mcp`, `providers`, `permissions`, чужие плагины вроде `opencode-wakelock` и т.п.).
-2. Используйте поле **`plugins`** (множественное число — формат OpenCode V2), а не устаревшее V1-поле `plugin`. Если в конфиге вдруг есть `plugin` (V1) — скажите пользователю и не смешивайте форматы молча.
-3. **Не ставьте глобальные `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` в окружение сервиса OpenCode** ради этой задачи — они перенаправят весь процесс (все провайдеры, MCP, webfetch). Смысл плагина как раз в точечной маршрутизации.
-4. **Не публикуйте пароль прокси в логах и ответах.** Если у прокси есть логин/пароль, предпочитайте передачу через `{env:VAR}` (шаг 3). Временный пароль тестового сервера и чужие токены не выводите.
-5. **Не редактируйте `opencode.json` глобального конфига без явного согласия пользователя** на конкретный путь записи (глобальный `~/.config/opencode/opencode.json(c)` или проектный). Если пользователь не уточнил — спросите, для всех проектов или только для текущего.
+Repository: `https://github.com/StannisMod/opencode-providers-proxy`.
 
 ---
 
-## 1. Проверка окружения (read-only)
+## 0. Hard safety rules
 
-1. Убедитесь, что у пользователя **OpenCode V2**:
+1. **Never overwrite the whole `opencode.json` or its `plugins` array.** Read the current file first, and preserve every existing key and every existing `plugins` entry (`mcp`, `providers`, `permissions`, other plugins such as `opencode-wakelock`, etc.).
+2. Use **`plugins`** (plural — OpenCode V2 format), not the retired V1 `plugin` field. If a config unexpectedly contains `plugin` (V1), tell the user and do not silently mix formats.
+3. **Do not set global `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` on the OpenCode service environment** for this task — doing so would reroute the entire process (all providers, MCP, webfetch). Per-provider isolation is the whole point of this plugin.
+4. **Never print proxy passwords in logs or replies.** If the proxy requires credentials, prefer passing the URL via `{env:VAR}` (section 3.2). Do not echo temporary server passwords or third-party tokens.
+5. **Do not edit the global `opencode.json` without the user's explicit consent** for the target scope (global `~/.config/opencode/opencode.json(c)` vs project-local). If the user did not specify scope, ask whether they want it for all projects or only the current one.
+
+---
+
+## 1. Environment preflight (read-only)
+
+1. Confirm the user is on **OpenCode V2**:
    ```bash
    opencode --version
    opencode api get /api/info
    ```
-   - `opencode api get /api/info` возвращает версию **реально запущенного фонового сервиса** (`"version":"2.6.6"` и т.п.). Поле `.version` в JSON ответа может называться `version` — проверьте фактический JSON.
-   - `opencode --version` показывает версию **бинарника в `PATH`**. Они могут различаться (например, старый `~/.opencode/bin/opencode` = `2.2.2`, а запущенный сервис = `2.6.6`). Этот плагин проверен на обеих версиях (`2.2.2` и `2.6.6`).
-   - На Linux проверить, какой процесс реально слушает сервер, можно через `ps -eo pid,args | grep 'opencode.*serve'` (не убивайте ничего).
+   - `opencode api get /api/info` returns the version of the **actually running background server** (`"version":"2.6.6"`, etc.).
+   - `opencode --version` shows the version of the **binary on `PATH`**. They can differ (for example, an older `~/.opencode/bin/opencode` at `2.2.2` while the running server is `2.6.6`). This plugin is tested on both `2.2.2` and `2.6.6`.
+   - On Linux, you can inspect running server processes without touching them via `ps -eo pid,args | grep 'opencode.*serve'` (do not kill anything).
 
-2. Найдите активный файл конфигурации:
-   - глобальный: `$XDG_CONFIG_HOME/opencode/opencode.json(c)` (обычно `~/.config/opencode/opencode.json` или `opencode.jsonc`);
-   - проектный: `opencode.json(c)` или `.opencode/opencode.json(c)` в корне проекта.
-   - Приоритет конфигов: проектные переопределяют глобальный, но массивы `plugins` из применимых файлов **объединяются** (по документации V2), поэтому положить плагин в глобальный конфиг достаточно для всех проектов.
-
----
-
-## 2. Соберите параметры прокси у пользователя
-
-Не выдумывайте адрес прокси. Если пользователь его не назвал — спросите:
-
-1. **Провайдер(ы)**: какие `providerID` нужно пускать через прокси (например `"openai"` для ChatGPT, `"anthropic"`, `"openrouter"` и т.д.). Ключ — именно OpenCode `providerID`, а не имя модели.
-2. **Тип (`kind`)**:
-   - `"http"` — для HTTP-прокси (HTTP `CONNECT`); подходит и для HTTPS-апстримов (включая `https://chatgpt.com`).
-   - `"socks"` — для SOCKS5 (рекомендуется для SOCKS, т.к. DNS резолвится на стороне прокси).
-3. **Адрес и порт** прокси (`host:port` или полный URL). Схема `url` должна соответствовать `kind`:
-   - `kind: "http"` → `http://...` или `https://...` (если прокси сам по TLS).
-   - `kind: "socks"` → `socks5://...` или без схемы `host:port`.
-   - Не перепутайте: `{ "kind": "socks", "url": "http://..." }` намеренно вызовет ошибку.
-4. **Авторизация на прокси**: если есть логин/пароль — решите с пользователем, передавать ли URL целиком в `url` (спецсимволы пароля — percent-encode, `@` → `%40`) или хранить URL в переменной окружения (шаг 3.2).
+2. Locate the active configuration file:
+   - global: `$XDG_CONFIG_HOME/opencode/opencode.json(c)` (usually `~/.config/opencode/opencode.json` or `opencode.jsonc`);
+   - project-local: `opencode.json(c)` or `.opencode/opencode.json(c)` in the project root.
+   - Per OpenCode V2 docs, `plugins` arrays from applicable config files are merged (lowest to highest precedence), so putting the plugin in the global config is enough to cover all projects.
 
 ---
 
-## 3. Добавление записи в `opencode.json`
+## 2. Collect proxy parameters from the user
 
-### 3.1. Базовый вариант (без логина/пароля)
+Never invent a proxy address. If the user has not provided it, ask for:
 
-Прочитайте существующий JSON/JSONC. Добавьте в `plugins` **один** элемент объекта (если запись для этого же `package` уже есть — обновите её `options`, не плодите дубликаты):
+1. **Provider(s):** which `providerID`s should use the proxy (`"openai"` for ChatGPT, `"anthropic"`, `"openrouter"`, etc.). The key is the OpenCode `providerID`, not a model name.
+2. **Type (`kind`):**
+   - `"http"` — HTTP proxy (`CONNECT` tunneling); also correct for HTTPS upstreams (including `https://chatgpt.com`).
+   - `"socks"` — SOCKS5 proxy (recommended for SOCKS because target DNS resolution happens on the proxy side).
+3. **Host and port** (or full URL). The `url` scheme must match `kind`:
+   - `kind: "http"` → `http://...` or `https://...` (if the proxy itself uses TLS).
+   - `kind: "socks"` → `socks5://...` or bare `host:port`.
+   - Do not mix them: `{ "kind": "socks", "url": "http://..." }` is rejected on purpose.
+4. **Proxy authentication:** if username/password are required, agree with the user whether to put credentials directly in `url` (percent-encode special characters, e.g. `@` → `%40`) or store the full URL in an environment variable (section 3.2).
+
+---
+
+## 3. Adding the entry to `opencode.json`
+
+### 3.1. Basic variant (no proxy credentials)
+
+Read the existing JSON/JSONC. Append **one** plugin object to `plugins` (if an entry for this same `package` already exists, update its `options` rather than adding a duplicate):
 
 ```jsonc
 {
   "plugins": [
-    // ...существующие плагины пользователя НЕ удаляйте...
+    // ...keep all of the user's existing plugins untouched...
     {
       "package": "github:StannisMod/opencode-providers-proxy",
       "options": {
@@ -72,65 +72,66 @@
 }
 ```
 
-Если пользователь хочет автообновление из `main` — используйте `"package": "github:StannisMod/opencode-providers-proxy#main"` (OpenCode проверяет обновления ветки при старте и раз в 24 часа). Для воспроизводимости можно закрепить тег или полный commit SHA (`#<sha>`).
+If the user wants automatic updates from `main`, use `"package": "github:StannisMod/opencode-providers-proxy#main"` (OpenCode checks branch updates at startup and every 24 hours). For reproducible setups, pin a tag or full commit SHA (`#<sha>`).
 
-**Почему объект с `options` обязателен:** если запустить только `opencode plugin add github:StannisMod/opencode-providers-proxy`, CLI запишет в `plugins` строку без `options`. Плагин при пустых `proxies` **неактивен** (намеренный fail-safe). Если использовали `plugin add` — после него замените строковую запись на объект `{ "package": ..., "options": { ... } }`.
+**Why an object with `options` is required:** running only `opencode plugin add github:StannisMod/opencode-providers-proxy` writes a string entry without `options` into `plugins`. With empty `proxies` the plugin is **inactive** (intentional fail-safe). If you used `plugin add`, replace that string entry with `{ "package": ..., "options": { ... } }` afterwards.
 
-### 3.2. Если прокси с логином/паролем — через `{env:VAR}`
+### 3.2. Proxies with credentials — via `{env:VAR}`
 
-OpenCode раскрывает `{env:VAR}` в `options` плагина (проверено). Запишите:
+OpenCode expands `{env:VAR}` inside plugin `options` (verified). Write:
 
 ```jsonc
 "openai": { "kind": "socks", "url": "{env:CHATGPT_PROXY_URL}" }
 ```
 
-И задайте саму переменную **в окружение сервера OpenCode**:
+And set the variable in the **OpenCode server environment**:
 
-- Если у пользователя работает общий фоновый сервис (Rune Desktop / managed service):
+- If the user runs a shared background service (Rune Desktop / managed service):
   ```bash
   opencode service set env CHATGPT_PROXY_URL 'socks5://user:percent%40encodedPass@host:1080'
   opencode service start
   ```
-  Внимание: `service set env` останавливает текущий сервис, `service start` поднимает его заново — предупредите пользователя, что активные локальные сессии к этому сервису переподключатся.
-- Если пользователь запускает OpenCode в foreground (`--standalone` / `opencode serve`): достаточно `export CHATGPT_PROXY_URL=...` перед запуском процесса.
+  Note: `service set env` stops the current service and `service start` starts it again — warn the user that active connections to this local service will reconnect.
+- If the user runs OpenCode in the foreground (`--standalone` / `opencode serve`): `export CHATGPT_PROXY_URL=...` before launching the process is sufficient.
 
 ---
 
-## 4. Проверка после записи
+## 4. Post-save verification
 
-Не перезапускайте сервис без необходимости: изменения в отслеживаемых конфигах OpenCode применяет на лету (или пользователь может выполнить `/reload`). Убедитесь, что плагин активен и маршрутизирует именно нужного провайдера:
+Do not restart the service unless needed: OpenCode applies changes from watched config files live (or the user can run `/reload`). Verify that the plugin is active and routing only the intended provider:
 
-1. Включите временно `"debug": true` в `options` плагина (не забудьте предложить убрать потом).
-2. Проверьте список активных плагинов через API (read-only) или попросите пользователя открыть `/plugins` / лог:
+1. Temporarily set `"debug": true` in plugin `options` (offer to remove it after verification).
+2. Check active plugins through the read-only API (or ask the user to check `/plugins` or the log):
    ```bash
    opencode api get /api/plugin
    ```
-   Найдите элемент с `id == "opencode-providers-proxy"` и `state.status == "active"`. Если `state.status == "failed"` — прочитайте ошибку в `state` и в логе сервера (раздел «Типичные ошибки» ниже).
-3. Попросите пользователя отправить короткое сообщение в сессию с моделью нужного провайдера (`openai/...`), затем — другим провайдером, и проверьте серверный лог (`~/.local/share/opencode/log/opencode.log`, не печатая чужие токены из лога):
-   - `[opencode-providers-proxy] openai (primary) via ...` — маршрутизация сработала;
-   - в логе самой прокси должны появиться `CONNECT chatgpt.com:443` (или `api.openai.com:443` для `token-sharing`) и `auth.openai.com:443` для ChatGPT, и **не** должно быть хостов остальных провайдеров.
-4. Для проверки OAuth можно начать `/connect` → OpenAI (или просто подождать планового refresh): соединения к `auth.openai.com:443` тоже должны идти через прокси (по умолчанию). Помните: страницу авторизации открывает **браузер пользователя**, и её сеть зависит от прокси браузера.
+   Find the item with `id == "opencode-providers-proxy"` and `state.status == "active"`. If `state.status == "failed"`, read the error in `state` and the server log (see the troubleshooting table below).
+3. Ask the user to send a short prompt with the target provider's model (`openai/...`), then with a different provider's model, and inspect the server log (`~/.local/share/opencode/log/opencode.log` — do not print unrelated tokens from logs):
+   - `[opencode-providers-proxy] openai (primary) via ...` lines confirm routing;
+   - in the proxy's own log, ChatGPT traffic should show `CONNECT chatgpt.com:443` (or `api.openai.com:443` for token-sharing) and `auth.openai.com:443`, while other providers' hosts must not appear there.
+4. To verify OAuth routing, start `/connect` → OpenAI (or let a scheduled token refresh happen): connections to `auth.openai.com:443` should also traverse the proxy by default. Remember that the browser sign-in page itself is opened by **the user's browser**, whose network depends on the browser's proxy settings.
 
 ---
 
-## 5. Откат
+## 5. Rollback
 
-Любой из способов (по согласию пользователя):
+Either option (with the user's consent):
 
-- **Временно отключить**, сохранив настройки: добавить `"-opencode-providers-proxy"` в конец массива `plugins` (префикс `-` отключает плагин с таким ID в V2).
-- **Убрать совсем:** удалить объект этого плагина из `plugins` (и при желании выполнить `opencode plugin remove github:StannisMod/opencode-providers-proxy`).
+- **Disable temporarily while keeping settings:** append `"-opencode-providers-proxy"` to the `plugins` array (in V2, a `-` prefix disables the plugin with that ID).
+- **Remove completely:** remove this plugin's entry from `plugins` (and optionally run `opencode plugin remove github:StannisMod/opencode-providers-proxy`).
 
 ---
 
-## 6. Типичные ошибки и что с ними делать
+## 6. Common errors and how to handle them
 
-| Сообщение / симптом | Причина | Действие агента |
+| Message / symptom | Cause | What the agent should do |
 | --- | --- | --- |
-| `rule for ... must be an object with explicit "kind"` | В `proxies` передана строка вместо объекта | Оберните в `{ "kind": "http" \| "socks", "url": "..." }`. Строковый формат не поддерживается намеренно. |
-| `requires explicit "kind"` | В объекте пропущен `kind` | Добавьте явный `kind` (`"http"` или `"socks"`). Не убирайте проверку. |
-| `conflicts with URL scheme` | Схема `url` не подходит к `kind` (например `kind: "socks"`, но `http://...`) | Исправьте схему под `kind` или согласуйте с пользователем смену `kind`. |
-| `plugin status = failed` сразу после сохранения | `parseOptions` отклонил неверную конфигурацию (fail-closed) | Прочитайте текст ошибки в `state`/логе, исправьте правило. Не обходите ошибку прямым подключением. |
-| `Upstream proxy connect failed (...)` или HTTP 502, OpenCode повторяет попытки | Прокси недоступен, порт закрыт, неверные логин/пароль прокси (прокси отвечает 407) или прокси не принимает `CONNECT` | Проверьте с машины пользователя доступность прокси (`curl -x 'http://user:pass@host:port' -I https://api.openai.com/v1/models` — ожидаем 401 от OpenAI при рабочем туннеле, 407 при неверной авторизации прокси). Не отключайте плагин «для проверки» в той же сессии без явного запроса пользователя. |
-| Провайдер не маршрутизируется (нет строк `debug` в логе) | Неправильный ключ `providerID` в `proxies` (например написали `chatgpt` вместо `openai`) или плагин настроен только в проектном `opencode.json` другого каталога, а сессия в другом проекте | Уточните точный `providerID` из ссылки на модель (`providerID/model`) и перенесите настройку в глобальный конфиг либо в конфиг текущего проекта. |
-| OAuth идёт мимо прокси | Пользователь задал `oauthHosts: { "openai": [] }` или `{ kind: "direct" }` | Удалите переопределение `oauthHosts` (по умолчанию `auth.openai.com` проксируется автоматически). Проверьте также, не идёт ли речь о странице в браузере. |
-| Страница входа ChatGPT в браузере не открывается без прокси | Браузер не использует прокси плагина | Настройте системный/браузерный прокси для окна логина или используйте `chatgpt-headless` (device code) — серверные вызовы device-flow идут через плагин, пользователю нужно лишь ввести код на странице в браузере с доступом к OpenAI. |
+| `rule for ... must be an object with explicit "kind"` | A string was passed in `proxies` instead of an object | Wrap it as `{ "kind": "http" \| "socks", "url": "..." }`. Strings are rejected on purpose. |
+| `requires explicit "kind"` | `kind` is missing in the rule object | Add an explicit `kind` (`"http"` or `"socks"`). Do not bypass validation. |
+| `conflicts with URL scheme` | `url` scheme does not match `kind` (e.g. `kind: "socks"` with `http://...`) | Fix the URL scheme to match `kind`, or agree on a different `kind` with the user. |
+| Plugin `state.status` is `failed` right after save | `parseOptions` rejected an invalid configuration (fail-closed) | Read the error text in `state`/log and fix the rule. Never "work around" it by letting traffic go direct. |
+| `Upstream proxy connect failed (...)` or HTTP 502 while OpenCode keeps retrying | Proxy is unreachable, port closed, wrong proxy username/password (proxy answers 407), or proxy refuses `CONNECT` | Test proxy reachability from the user's machine (`curl -x 'http://user:pass@host:port' -I https://api.openai.com/v1/models` — expect `401` from OpenAI when the tunnel works, `407` for bad proxy auth). Do not disable the plugin to "test" in the same session without asking the user. |
+| `refusing direct fallback for provider ...` | Provider has no resolvable `baseURL` and is not `openai` | Configure `settings.baseURL` for that provider or check that the provider ID is spelled correctly. |
+| Provider is not routed (no `debug` lines in log) | Wrong `providerID` key in `proxies` (e.g. `chatgpt` instead of `openai`), or plugin was configured only in another project's `opencode.json` while the session is in a different project | Check the exact `providerID` from the model reference (`providerID/model`), and move settings to global config or to the current project's config. |
+| OAuth still goes direct | User set `oauthHosts: { "openai": [] }` or `{ kind: "direct" }` | Remove the `oauthHosts` override (by default `auth.openai.com` is proxied automatically). Also confirm the user isn't talking about the browser page. |
+| Browser sign-in page to ChatGPT won't open without a proxy | Browser does not use the plugin's proxy | Configure a system/browser proxy for the sign-in window, or use `chatgpt-headless` (device code): server-side device-flow calls go through the plugin, and the user only needs a browser with access to OpenAI to enter the code. |
