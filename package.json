@@ -1,0 +1,40 @@
+{
+  "name": "opencode-providers-proxy",
+  "version": "0.1.0",
+  "description": "Per-provider proxy plugin for OpenCode V2: routes selected providers (model + OAuth traffic by default) through explicit HTTP/HTTPS or SOCKS proxies",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:StannisMod/opencode-providers-proxy",
+  "homepage": "https://github.com/StannisMod/opencode-providers-proxy#readme",
+  "bugs": "https://github.com/StannisMod/opencode-providers-proxy/issues",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "proxy",
+    "provider",
+    "openai",
+    "chatgpt",
+    "http-proxy",
+    "socks5"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "test:e2e": "bun test/e2e-opencode.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.2.0"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.6",
+    "@types/bun": "^1.4.3",
+    "typescript": "^5.9.3"
+  }
+}
